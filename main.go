@@ -33,7 +33,7 @@ const (
 )
 
 func printUsage() {
-	fmt.Printf("Usage: %s [-f/--foreground] INTERFACE-NAME\n", os.Args[0])
+	fmt.Printf("Usage: %s [-f/--foreground] [-e/--endpoint listen_endpoint] INTERFACE-NAME\n", os.Args[0])
 }
 
 func warning() {
@@ -67,28 +67,35 @@ func main() {
 
 	var foreground bool
 	var interfaceName string
-	if len(os.Args) < 2 || len(os.Args) > 3 {
+	var endpoints []string
+	if len(os.Args) < 2 {
 		printUsage()
 		return
 	}
 
-	switch os.Args[1] {
-
-	case "-f", "--foreground":
-		foreground = true
-		if len(os.Args) != 3 {
-			printUsage()
-			return
+	for i := 1; i < len(os.Args); i++ {
+		switch os.Args[i] {
+		case "-f", "--foreground":
+			foreground = true
+		case "-e", "--endpoint":
+			if i+1 >= len(os.Args) {
+				printUsage()
+				return
+			}
+			endpoints = append(endpoints, os.Args[i+1])
+			i++
+		default:
+			if interfaceName != "" {
+				printUsage()
+				return
+			}
+			interfaceName = os.Args[i]
 		}
-		interfaceName = os.Args[2]
+	}
 
-	default:
-		foreground = false
-		if len(os.Args) != 2 {
-			printUsage()
-			return
-		}
-		interfaceName = os.Args[1]
+	if interfaceName == "" {
+		printUsage()
+		return
 	}
 
 	if !foreground {
@@ -222,7 +229,18 @@ func main() {
 		return
 	}
 
-	device := device.NewDevice(tdev, conn.NewDefaultBind(), logger)
+	var bind conn.Bind
+	if len(endpoints) > 0 {
+		var err error
+		bind, err = conn.NewMultiBind(endpoints)
+		if err != nil {
+			logger.Errorf("Failed to create multi-bind: %v", err)
+			os.Exit(ExitSetupFailed)
+		}
+	} else {
+		bind = conn.NewDefaultBind()
+	}
+	device := device.NewDevice(tdev, bind, logger)
 
 	logger.Verbosef("Device started")
 

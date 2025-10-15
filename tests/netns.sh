@@ -55,7 +55,6 @@ waitiface() { pretty "${1//*-}" "wait for $2 to come up"; ip netns exec "$1" bas
 cleanup() {
     set +e
     exec 2>/dev/null
-    printf "$orig_message_cost" > /proc/sys/net/core/message_cost
     ip0 link del dev wg1
     ip1 link del dev wg1
     ip2 link del dev wg1
@@ -67,9 +66,7 @@ cleanup() {
     exit
 }
 
-orig_message_cost="$(< /proc/sys/net/core/message_cost)"
 trap cleanup EXIT
-printf 0 > /proc/sys/net/core/message_cost
 
 ip netns del $netns0 2>/dev/null || true
 ip netns del $netns1 2>/dev/null || true
@@ -87,11 +84,11 @@ ip0 link set wg1 netns $netns1
 n0 $program wg2
 ip0 link set wg2 netns $netns2
 
-key1="$(pp wg genkey)"
-key2="$(pp wg genkey)"
-pub1="$(pp wg pubkey <<<"$key1")"
-pub2="$(pp wg pubkey <<<"$key2")"
-psk="$(pp wg genpsk)"
+key1="$(n0 $program genkey)"
+key2="$(n0 $program genkey)"
+pub1="$(n0 $program pubkey <<<"$key1")"
+pub2="$(n0 $program pubkey <<<"$key2")"
+psk="$(n0 $program genpsk)"
 [[ -n $key1 && -n $key2 && -n $psk ]]
 
 configure_peers() {
@@ -102,21 +99,21 @@ configure_peers() {
     ip2 addr add 192.168.241.2/24 dev wg2
     ip2 addr add fd00::2/24 dev wg2
 
-    n0 wg set wg1 \
+    n0 $program wg1 \
         private-key <(echo "$key1") \
         listen-port 10000 \
         peer "$pub2" \
             preshared-key <(echo "$psk") \
             allowed-ips 192.168.241.2/32,fd00::2/128
-    n0 wg set wg2 \
+    n0 $program wg2 \
         private-key <(echo "$key2") \
         listen-port 20000 \
         peer "$pub1" \
             preshared-key <(echo "$psk") \
             allowed-ips 192.168.241.1/32,fd00::1/128
 
-    n0 wg showconf wg1
-    n0 wg showconf wg2
+    n0 $program showconf wg1
+    n0 $program showconf wg2
 
     ip1 link set up dev wg1
     ip2 link set up dev wg2
@@ -158,14 +155,14 @@ tests() {
 big_mtu=$(( 34816 - 1500 + $orig_mtu ))
 
 # Test using IPv4 as outer transport
-n0 wg set wg1 peer "$pub2" endpoint 127.0.0.1:20000
-n0 wg set wg2 peer "$pub1" endpoint 127.0.0.1:10000
+n0 $program set wg1 peer "$pub2" endpoint 127.0.0.1:20000
+n0 $program set wg2 peer "$pub1" endpoint 127.0.0.1:10000
 
 # Before calling tests, we first make sure that the stats counters are working
 n2 ping -c 10 -f -W 1 192.168.241.1
 { read _; read _; read _; read rx_bytes _; read _; read tx_bytes _; } < <(ip2 -stats link show dev wg2)
 ip2 -stats link show dev wg2
-n0 wg show
+n0 $program show
 [[ $rx_bytes -ge 840 && $tx_bytes -ge 880 && $rx_bytes -lt 2500 && $rx_bytes -lt 2500 ]]
 echo "counters working"
 tests
@@ -177,8 +174,8 @@ ip1 link set wg1 mtu $orig_mtu
 ip2 link set wg2 mtu $orig_mtu
 
 # Test using IPv6 as outer transport
-n0 wg set wg1 peer "$pub2" endpoint [::1]:20000
-n0 wg set wg2 peer "$pub1" endpoint [::1]:10000
+n0 $program set wg1 peer "$pub2" endpoint [::1]:20000
+n0 $program set wg2 peer "$pub1" endpoint [::1]:10000
 tests
 ip1 link set wg1 mtu $big_mtu
 ip2 link set wg2 mtu $big_mtu
@@ -190,36 +187,36 @@ ip2 link set wg2 mtu $orig_mtu
 # Test using IPv4 that roaming works
 ip0 -4 addr del 127.0.0.1/8 dev lo
 ip0 -4 addr add 127.212.121.99/8 dev lo
-n0 wg set wg1 listen-port 9999
-n0 wg set wg1 peer "$pub2" endpoint 127.0.0.1:20000
+n0 $program set wg1 listen-port 9999
+n0 $program set wg1 peer "$pub2" endpoint 127.0.0.1:20000
 n1 ping6 -W 1 -c 1 fd00::2
-[[ $(n2 wg show wg2 endpoints) == "$pub1	127.212.121.99:9999" ]]
+[[ $(n2 $program show wg2 endpoints) == "$pub1	127.212.121.99:9999" ]]
 
 # Test using IPv6 that roaming works
-n1 wg set wg1 listen-port 9998
-n1 wg set wg1 peer "$pub2" endpoint [::1]:20000
+n1 $program set wg1 listen-port 9998
+n1 $program set wg1 peer "$pub2" endpoint [::1]:20000
 n1 ping -W 1 -c 1 192.168.241.2
-[[ $(n2 wg show wg2 endpoints) == "$pub1	[::1]:9998" ]]
+[[ $(n2 $program show wg2 endpoints) == "$pub1	[::1]:9998" ]]
 
 # Test that crypto-RP filter works
-n1 wg set wg1 peer "$pub2" allowed-ips 192.168.241.0/24
+n1 $program set wg1 peer "$pub2" allowed-ips 192.168.241.0/24
 exec 4< <(n1 ncat -l -u -p 1111)
 nmap_pid=$!
 waitncatudp $netns1
 n2 ncat -u 192.168.241.1 1111 <<<"X"
 read -r -N 1 -t 1 out <&4 && [[ $out == "X" ]]
 kill $nmap_pid
-more_specific_key="$(pp wg genkey | pp wg pubkey)"
-n0 wg set wg1 peer "$more_specific_key" allowed-ips 192.168.241.2/32
-n0 wg set wg2 listen-port 9997
+more_specific_key="$(n0 $program genkey | n0 $program pubkey)"
+n0 $program set wg1 peer "$more_specific_key" allowed-ips 192.168.241.2/32
+n0 $program set wg2 listen-port 9997
 exec 4< <(n1 ncat -l -u -p 1111)
 nmap_pid=$!
 waitncatudp $netns1
 n2 ncat -u 192.168.241.1 1111 <<<"X"
 ! read -r -N 1 -t 1 out <&4
 kill $nmap_pid
-n0 wg set wg1 peer "$more_specific_key" remove
-[[ $(n1 wg show wg1 endpoints) == "$pub2	[::1]:9997" ]]
+n0 $program set wg1 peer "$more_specific_key" remove
+[[ $(n1 $program show wg1 endpoints) == "$pub2	[::1]:9997" ]]
 
 ip1 link del wg1
 ip2 link del wg2
@@ -267,10 +264,10 @@ n0 bash -c 'printf 2 > /proc/sys/net/netfilter/nf_conntrack_udp_timeout'
 n0 bash -c 'printf 2 > /proc/sys/net/netfilter/nf_conntrack_udp_timeout_stream'
 n0 iptables -t nat -A POSTROUTING -s 192.168.1.0/24 -d 10.0.0.0/24 -j SNAT --to 10.0.0.1
 
-n0 wg set wg1 peer "$pub2" endpoint 10.0.0.100:20000 persistent-keepalive 1
+n0 $program set wg1 peer "$pub2" endpoint 10.0.0.100:20000 persistent-keepalive 1
 n1 ping -W 1 -c 1 192.168.241.2
 n2 ping -W 1 -c 1 192.168.241.1
-[[ $(n2 wg show wg2 endpoints) == "$pub1	10.0.0.1:10000" ]]
+[[ $(n2 $program show wg2 endpoints) == "$pub1	10.0.0.1:10000" ]]
 # Demonstrate n2 can still send packets to n1, since persistent-keepalive will prevent connection tracking entry from expiring (to see entries: `n0 conntrack -L`).
 pp sleep 3
 n2 ping -W 1 -c 1 192.168.241.1
@@ -315,12 +312,12 @@ ip1 link set veth1 up
 ip2 link set veth2 up
 waitiface $netns1 veth1
 waitiface $netns2 veth2
-n0 wg set wg1 peer "$pub2" endpoint 10.0.0.2:20000
+n0 $program set wg1 peer "$pub2" endpoint 10.0.0.2:20000
 n1 ping -W 1 -c 1 192.168.241.2
 ip1 addr add 10.0.0.10/24 dev veth1
 ip1 addr del 10.0.0.1/24 dev veth1
 n1 ping -W 1 -c 1 192.168.241.2
-n0 wg set wg1 peer "$pub2" endpoint [fd00:aa::2]:20000
+n0 $program set wg1 peer "$pub2" endpoint [fd00:aa::2]:20000
 n1 ping -W 1 -c 1 192.168.241.2
 ip1 addr add fd00:aa::10/96 dev veth1
 ip1 addr del fd00:aa::1/96 dev veth1
@@ -341,18 +338,18 @@ ip1 link set veth1 up
 ip2 link set veth2 up
 waitiface $netns1 veth1
 waitiface $netns2 veth2
-n0 wg set wg2 peer "$pub1" endpoint 10.0.0.1:10000
+n0 $program set wg2 peer "$pub1" endpoint 10.0.0.1:10000
 n2 ping -W 1 -c 1 192.168.241.1
-[[ $(n0 wg show wg2 endpoints) == "$pub1	10.0.0.1:10000" ]]
-n0 wg set wg2 peer "$pub1" endpoint [fd00:aa::1]:10000
+[[ $(n0 $program show wg2 endpoints) == "$pub1	10.0.0.1:10000" ]]
+n0 $program set wg2 peer "$pub1" endpoint [fd00:aa::1]:10000
 n2 ping -W 1 -c 1 192.168.241.1
-[[ $(n0 wg show wg2 endpoints) == "$pub1	[fd00:aa::1]:10000" ]]
-n0 wg set wg2 peer "$pub1" endpoint 10.0.0.2:10000
+[[ $(n0 $program show wg2 endpoints) == "$pub1	[fd00:aa::1]:10000" ]]
+n0 $program set wg2 peer "$pub1" endpoint 10.0.0.2:10000
 n2 ping -W 1 -c 1 192.168.241.1
-[[ $(n0 wg show wg2 endpoints) == "$pub1	10.0.0.2:10000" ]]
-n0 wg set wg2 peer "$pub1" endpoint [fd00:aa::2]:10000
+[[ $(n0 $program show wg2 endpoints) == "$pub1	10.0.0.2:10000" ]]
+n0 $program set wg2 peer "$pub1" endpoint [fd00:aa::2]:10000
 n2 ping -W 1 -c 1 192.168.241.1
-[[ $(n0 wg show wg2 endpoints) == "$pub1	[fd00:aa::2]:10000" ]]
+[[ $(n0 $program show wg2 endpoints) == "$pub1	[fd00:aa::2]:10000" ]]
 
 ip1 link del veth1
 ip1 link del wg1
@@ -362,29 +359,29 @@ ip2 link del wg2
 
 n0 $program wg0
 sleep 5
-config=( "[Interface]" "PrivateKey=$(wg genkey)" "[Peer]" "PublicKey=$(wg genkey)" )
+config=( "[Interface]" "PrivateKey=$(n0 $program genkey)" "[Peer]" "PublicKey=$(n0 $program genkey)" )
 for a in {1..255}; do
     for b in {0..255}; do
         config+=( "AllowedIPs=$a.$b.0.0/16,$a::$b/128" )
     done
 done
-n0 wg setconf wg0 <(printf '%s\n' "${config[@]}")
+n0 $program setconf wg0 <(printf '%s\n' "${config[@]}")
 i=0
-for ip in $(n0 wg show wg0 allowed-ips); do
+for ip in $(n0 $program show wg0 allowed-ips); do
     ((++i))
 done
 ((i == 255*256*2+1))
 ip0 link del wg0
 
 n0 $program wg0
-config=( "[Interface]" "PrivateKey=$(wg genkey)" )
+config=( "[Interface]" "PrivateKey=$(n0 $program genkey)" )
 for a in {1..40}; do
-    config+=( "[Peer]" "PublicKey=$(wg genkey)" )
+    config+=( "[Peer]" "PublicKey=$(n0 $program genkey)" )
     for b in {1..52}; do
         config+=( "AllowedIPs=$a.$b.0.0/16" )
     done
 done
-n0 wg setconf wg0 <(printf '%s\n' "${config[@]}")
+n0 $program setconf wg0 <(printf '%s\n' "${config[@]}")
 i=0
 while read -r line; do
     j=0
@@ -393,21 +390,21 @@ while read -r line; do
     done
     ((j == 53))
     ((++i))
-done < <(n0 wg show wg0 allowed-ips)
+done < <(n0 $program show wg0 allowed-ips)
 ((i == 40))
 ip0 link del wg0
 
 n0 $program wg0
 config=( )
 for i in {1..29}; do
-    config+=( "[Peer]" "PublicKey=$(wg genkey)" )
+    config+=( "[Peer]" "PublicKey=$(n0 $program genkey)" )
 done
-config+=( "[Peer]" "PublicKey=$(wg genkey)" "AllowedIPs=255.2.3.4/32,abcd::255/128" )
-n0 wg setconf wg0 <(printf '%s\n' "${config[@]}")
-n0 wg showconf wg0 > /dev/null
+config+=( "[Peer]" "PublicKey=$(n0 $program genkey)" "AllowedIPs=255.2.3.4/32,abcd::255/128" )
+n0 $program setconf wg0 <(printf '%s\n' "${config[@]}")
+n0 $program showconf wg0 > /dev/null
 ip0 link del wg0
 
-! n0 wg show doesnotexist || false
+! n0 $program show doesnotexist || false
 
 declare -A objects
 while read -t 0.1 -r line 2>/dev/null || [[ $? -ne 142 ]]; do
